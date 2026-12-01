@@ -300,5 +300,32 @@ Para que el portero y las llamadas de voz/video atraviesen el firewall perimetra
 - **Para Google Play Console:** último App Bundle firmado listo en [`porterocloud-playstore.aab`](porterocloud-playstore.aab) (`82,464,716` bytes, paquete `com.navaliente.porteroip`, build GitHub Actions `43796307286`).
 - **Comando rápido para actualizar el panel en la VPS (consola VNC):** `curl -sL tinyurl.com/2d2bnuue | bash`
 
+---
+
+## 🌐 Registro de Avances — Migración a Red Claro y Radar de Bots • 30/11-01/12/2026
+
+### 1. Radar de Bots con Inteligencia de Atacantes (`/superadmin`)
+- **Despliegue en VPS (`panel-admin/app.py`, commit `d4d2781`):** enriquecida la tabla de **Radar de Bots** en `https://vps-6615824-x.dattaweb.com/superadmin`.
+- **Columnas incorporadas:**
+  - `IP / Puerto`: IP atacante y puerto de origen detectado en Asterisk.
+  - `País / Ciudad / ISP`: geolocalización vía `ip-api.com` cacheada en `/etc/asterisk/ip_geo_cache.json`.
+  - `Intentos / Ext.`: cantidad de intentos, métodos SIP (`INVITE` / `REGISTER`) y extensiones atacadas.
+  - `Perfil / SO probable`: clasificación inferida por comportamiento SIP + ISP (ej. `Escáner SIPVicious / Python (Linux)`, `Botnet VoIP / Toll-Fraud (Linux)` y etiqueta `· Datacenter`).
+
+### 2. Traslado del Portero a Red Claro Argentina (`192.168.1.0/24`)
+- **Diagnóstico de conexión en nueva red:**
+  - Si el portero quedó con IP fija del rango anterior (`192.168.100.186` / `.189`), el router nuevo (`192.168.1.1`) no lo lista hasta reconfigurar IP o activar DHCP.
+  - En módems/ONT de Claro Argentina, conectar preferentemente en **LAN 1** (algunos puertos LAN 3/4 pueden estar aislados para IPTV/bridge) y verificar encendido del LED de enlace / alimentación (12V DC o PoE 802.3af/at).
+- **Herramienta de detección por Capa 2 (`Hikvision SADP Tool`):**
+  - Descargado instalador oficial en Windows (`SADP_EN.zip` -> `SADP.exe` en Carpeta Descargas). Permite detectar y cambiar IP/DHCP del portero aunque esté en otra subred.
+- **Parámetros fijos recomendados para la red de Claro (Gateway `192.168.1.1`, IP pública `181.238.22.219`):**
+  - **Portero 1 (Ext. `8000`):** IP `192.168.1.186` | Máscara `255.255.255.0` | Gateway `192.168.1.1` | DNS `8.8.8.8` / `1.1.1.1`.
+  - **Portero 2 (Ext. `8001`):** IP `192.168.1.189` | Máscara `255.255.255.0` | Gateway `192.168.1.1` | DNS `8.8.8.8` / `1.1.1.1`.
+- **Conexión con VPS y Carga de Usuarios:**
+  - El portero mantiene su registro SIP hacia `138.219.41.163:5060` (`vps-6615824-x.dattaweb.com`) y sus 36 departamentos precargados.
+  - La carga y administración de usuarios, departamentos y QR de **Linphone** se realiza directamente desde `/superadmin` y `/consorcio`.
+  - **Verificación post-traslado:** al enchufar el portero en Claro, confirmar en `/superadmin` que figure **`P1(8000): ON`** y verificar en el Radar de Bots que la IP pública `181.238.22.219` no quede bloqueada.
+
+
 
 
