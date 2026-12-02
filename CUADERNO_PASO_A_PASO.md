@@ -326,6 +326,23 @@ Para que el portero y las llamadas de voz/video atraviesen el firewall perimetra
   - La carga y administración de usuarios, departamentos y QR de **Linphone** se realiza directamente desde `/superadmin` y `/consorcio`.
   - **Verificación post-traslado:** al enchufar el portero en Claro, confirmar en `/superadmin` que figure **`P1(8000): ON`** y verificar en el Radar de Bots que la IP pública `181.238.22.219` no quede bloqueada.
 
+### 3. Estado al 01/12/2026 (noche) — Portero en Claro funcionando, video pendiente
+- **IP fija aplicada por ISAPI al Portero 1** (MAC `a4:d5:c2:64:37:11`): `192.168.1.186` / `255.255.255.0` / GW `192.168.1.1` / DNS `8.8.8.8` - `1.1.1.1` → respuesta `OK`.
+- **Portero conectado en Claro:** `/superadmin` muestra **`P1(8000): ON`**. En Asterisk: `8000` registrado por UDP desde la IP pública `181.116.43.182` (`Avail`).
+- **Problema abierto:** en Linphone **el audio funciona, pero no llega la cámara del portero** (solo se ve la cámara propia). Antes, en la red anterior, el video funcionaba.
+  - Revisado: H.264 activo en Linphone y en el portero; Asterisk con `allow=(ulaw|alaw|opus|h264)`, `direct_media=false`, `rtp_symmetric=true`, `max_video_streams=1`.
+  - Sospecha principal: **SIP ALG del módem de Claro** rompiendo el canal de video. **No se puede tocar el módem** (tiene conectado un sistema de cámaras).
+- **Puertos SIP alternativos agregados en la VPS** (`/etc/asterisk/pjsip.conf`, Asterisk reiniciado y verificado escuchando): **UDP `5070`**, **UDP `49160`** y **TCP `49160`**. El usuario cambió en el portero el puerto a `49160`; queda **pendiente confirmar** si registra por ese puerto y si vuelve el video.
+- **Logger SIP activado** en Asterisk para `181.116.43.182` (portero) y `143.202.32.29` (PC de administración).
+- **SSH de la VPS:** Fail2ban corta las conexiones seguidas desde `143.202.32.29`. Pendiente decidir si se agrega esa IP a la lista blanca (`ignoreip`) del jail `sshd`.
+
+### 4. Plan para el próximo día — Administración remota sin tocar el módem (Tailscale)
+- Tailscale ya instalado en `desktop-8dthssi` (PC) y `laptop-57t41j44` (laptop).
+- **Paso 1 (con la laptop en el Wi-Fi de Claro):** en PowerShell como administrador ejecutar `tailscale up --advertise-routes=192.168.1.186/32` y aprobar la ruta en https://login.tailscale.com/admin/machines (**laptop-57t41j44 → Edit route settings**). Así solo se comparte el portero, no las cámaras.
+- Con el túnel activo: desde la PC revisar/corregir por ISAPI el video, el puerto/transporte SIP y capturar una llamada de prueba en la VPS.
+- **Paso 2 (permanente):** dejar un equipo fijo en esa red (Raspberry Pi o mini PC) con la misma ruta de Tailscale y sumar en `/superadmin` una sección **"Portero remoto"** (estado, SIP, video, reinicio, apertura de puerta).
+- **Alternativa sin hardware:** activar Hik-Connect en el portero y administrarlo con iVMS-4200.
+
 
 
 
