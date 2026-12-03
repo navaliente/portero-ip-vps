@@ -472,6 +472,8 @@ def format_unit_label(exten: str) -> str:
         return "Portero 1 (Torre A-D)"
     if exten == "8001":
         return "Portero 2 (Torre E-H)"
+    if exten == "900":
+        return "Portería / Encargado"
     m = re.match(r"^([1-9])0([1-8])$", exten)
     if m:
         piso = m.group(1)
@@ -2321,6 +2323,7 @@ class PorteroAdminHandler(http.server.BaseHTTPRequestHandler):
         body = page.encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -2393,7 +2396,7 @@ class PorteroAdminHandler(http.server.BaseHTTPRequestHandler):
 
         <!-- Visor de Video HD -->
         <div class="relative flex-1 bg-[#03060D] m-3 rounded-2xl overflow-hidden border border-white/[0.08] flex flex-col items-center justify-center">
-            <video id="remoteVideo" autoplay playsinline webkit-playsinline class="w-full h-full object-cover hidden"></video>
+            <video id="remoteVideo" autoplay muted playsinline webkit-playsinline class="w-full h-full object-cover hidden"></video>
             <audio id="remoteAudio" autoplay playsinline></audio>
             <img id="liveCameraImg" alt="Cámara KD9203" class="w-full h-full object-cover hidden" />
 
@@ -2577,14 +2580,22 @@ class PorteroAdminHandler(http.server.BaseHTTPRequestHandler):
         function startMonitor() {{
             stopRingingLoop();
             startCameraFeed();
-            if (ua && (!currentSession || currentSession.isEnded())) {{
-                try {{
-                    ua.call('sip:' + DOOR_EXTEN + '@138.219.41.163', {{
-                        mediaConstraints: {{ audio: true, video: false }},
-                        rtcOfferConstraints: {{ offerToReceiveAudio: true, offerToReceiveVideo: true }},
-                        pcConfig: {{ iceServers: [{{ urls: 'stun:stun.l.google.com:19302' }}, {{ urls: 'stun:stun1.l.google.com:19302' }}] }}
-                    }});
-                }} catch (_) {{}}
+            if (!ua) {{
+                document.getElementById('callStatusSub').innerText = 'Error: UA no inicializado';
+                return;
+            }}
+            if (currentSession && !currentSession.isEnded()) {{
+                try {{ currentSession.terminate(); }} catch (_) {{}}
+                currentSession = null;
+            }}
+            try {{
+                ua.call('sip:' + DOOR_EXTEN + '@138.219.41.163', {{
+                    mediaConstraints: {{ audio: true, video: false }},
+                    rtcOfferConstraints: {{ offerToReceiveAudio: true, offerToReceiveVideo: true }},
+                    pcConfig: {{ iceServers: [{{ urls: 'stun:stun.l.google.com:19302' }}, {{ urls: 'stun:stun1.l.google.com:19302' }}] }}
+                }});
+            }} catch (err) {{
+                document.getElementById('callStatusSub').innerText = 'Error al llamar: ' + (err && err.message ? err.message : err);
             }}
         }}
 
@@ -2651,7 +2662,7 @@ class PorteroAdminHandler(http.server.BaseHTTPRequestHandler):
             document.getElementById('muteBtn').innerText = micOn ? 'Mic: Activo' : 'Mic: Silencio';
         }}
 
-        async function endCall() {{
+        async function endCall(reason) {{
             stopRingingLoop();
             if (cameraTimer) {{ clearInterval(cameraTimer); cameraTimer = null; }}
             document.getElementById('liveCameraImg').classList.add('hidden');
@@ -2660,7 +2671,7 @@ class PorteroAdminHandler(http.server.BaseHTTPRequestHandler):
             document.getElementById('liveBadge').classList.add('hidden');
             document.getElementById('ringingBanner').classList.add('hidden');
             document.getElementById('callStatusTitle').innerText = 'En Espera de Timbre';
-            document.getElementById('callStatusSub').innerText = 'Extensión ' + EXTEN + '-webrtc lista • WebRTC Activo';
+            document.getElementById('callStatusSub').innerText = reason ? reason : ('Extensión ' + EXTEN + '-webrtc lista • WebRTC Activo');
             if (currentSession) {{
                 try {{ currentSession.terminate(); }} catch (_) {{}}
                 currentSession = null;
@@ -2693,16 +2704,69 @@ class PorteroAdminHandler(http.server.BaseHTTPRequestHandler):
             }} catch (_) {{}}
         }}
 
+        function compactVideoSdp(sdp) {{
+            if (!sdp) return sdp;
+            const sections = sdp.split(/(?=^m=)/m);
+            return sections.map((sec) => {{
+                if (!sec.startsWith('m=video ')) return sec;
+                const lines = sec.split(/\\r?\\n/);
+                const h264Pts = new Set();
+                for (const l of lines) {{
+                    const m = l.match(/^a=rtpmap:(\\d+)\\s+H264\\/90000/i);
+                    if (m) h264Pts.add(m[1]);
+                }}
+                if (h264Pts.size === 0) return sec;
+                const out = [];
+                for (const l of lines) {{
+                    if (l.startsWith('m=video ')) {{
+                        const parts = l.split(' ');
+                        if (parts.length >= 4) {{
+                            out.push(parts.slice(0, 3).join(' ') + ' ' + Array.from(h264Pts).join(' '));
+                            continue;
+                        }}
+                    }}
+                    const ptMatch = l.match(/^a=(?:rtpmap|fmtp|rtcp-fb):(\\d+)\\b/);
+                    if (ptMatch && !h264Pts.has(ptMatch[1])) continue;
+                    if (l.startsWith('a=extmap:')) continue;
+                    if (l === 'a=recvonly') {{
+                        out.push('a=sendrecv');
+                        continue;
+                    }}
+                    out.push(l);
+                }}
+                return out.join('\\r\\n');
+            }}).join('');
+        }}
+
         function attachSessionEvents(sess) {{
+            sess.on('sdp', (data) => {{
+                if (data.originator === 'local' && data.sdp) {{
+                    try {{
+                        data.sdp = compactVideoSdp(data.sdp);
+                    }} catch (err) {{
+                        console.error('compactVideoSdp error', err);
+                    }}
+                }}
+            }});
             sess.on('peerconnection', (e) => {{
-                e.peerconnection.addEventListener('track', (ev) => {{
+                const pc = e.peerconnection;
+                pc.addEventListener('iceconnectionstatechange', () => {{
+                    const sub = document.getElementById('callStatusSub');
+                    if (sub) sub.innerText = 'ICE: ' + pc.iceConnectionState + ' • ' + (pc.connectionState || '');
+                }});
+                pc.addEventListener('track', (ev) => {{
+                    const sub = document.getElementById('callStatusSub');
+                    if (sub) sub.innerText = 'Track recibido: ' + ev.track.kind + ' (ICE: ' + pc.iceConnectionState + ')';
                     const stream = ev.streams && ev.streams[0] ? ev.streams[0] : new MediaStream([ev.track]);
                     if (ev.track.kind === 'video') {{
                         const v = document.getElementById('remoteVideo');
+                        v.muted = true;
                         v.srcObject = stream;
                         v.classList.remove('hidden');
                         document.getElementById('cameraPlaceholder').classList.add('hidden');
-                        v.play().catch(() => {{}});
+                        v.play().catch((err) => {{
+                            if (sub) sub.innerText = 'Video track play err: ' + (err && err.message ? err.message : err);
+                        }});
                     }} else if (ev.track.kind === 'audio') {{
                         const a = document.getElementById('remoteAudio');
                         a.srcObject = stream;
@@ -2710,8 +2774,8 @@ class PorteroAdminHandler(http.server.BaseHTTPRequestHandler):
                     }}
                 }});
             }});
-            sess.on('ended', () => endCall());
-            sess.on('failed', () => endCall());
+            sess.on('ended', (e) => endCall('Finalizada: ' + (e && e.cause ? e.cause : 'normal')));
+            sess.on('failed', (e) => endCall('Fallo SIP/WebRTC: ' + (e && e.cause ? e.cause : 'desconocido')));
         }}
 
         function initWebRTC() {{
@@ -2762,6 +2826,7 @@ class PorteroAdminHandler(http.server.BaseHTTPRequestHandler):
         body = page.encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)

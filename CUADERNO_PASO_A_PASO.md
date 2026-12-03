@@ -343,6 +343,29 @@ Para que el portero y las llamadas de voz/video atraviesen el firewall perimetra
 - **Paso 2 (permanente):** dejar un equipo fijo en esa red (Raspberry Pi o mini PC) con la misma ruta de Tailscale y sumar en `/superadmin` una sección **"Portero remoto"** (estado, SIP, video, reinicio, apertura de puerta).
 - **Alternativa sin hardware:** activar Hik-Connect en el portero y administrarlo con iVMS-4200.
 
+### 5. Estado al 02–03/12/2026 — Puerto `19999`, APK `PorteroCloud` y diagnóstico de video
+- **Portero `8000` (`DS-KD9203-ME6`, `YATE/5.5.0`) estable en Claro:**
+  - Registrado en Asterisk por **UDP puerto `19999`** (`transport-udp-19999`, evitando SIP ALG en `5060`) desde la IP pública dinámica detectada `181.116.43.182:35809` (`Avail`).
+  - No hay IP fija del router de Claro en el código del VPS ni en la app: si Claro cambia de IP pública, `8000` se re-registra solo. Tener `192.168.1.186` fija local (o DHCP con reserva) no afecta la conexión saliente hacia la VPS.
+  - En prueba directa `8000 -> 9999` en la VPS, el `8000` envió **434 paquetes RTP de video H.264** + audio (`172 bytes`) hacia `138.219.41.163`.
+- **SSL y Portería `900` en VPS:**
+  - Certificado Let's Encrypt activo para `vps-6615824-x.dattaweb.com`; `https://vps-6615824-x.dattaweb.com/ws` responde `HTTP 101 sip` hacia Asterisk (`127.0.0.1:8089`).
+  - Extensión `900` (Portería) agregada en `/etc/asterisk/pjsip_vecinos_extra.conf`, `extensions.conf` y `panel-admin/app.py`.
+- **App móvil `PorteroCloud` (`app-movil`):**
+  - Actualizada en [intercom_service.dart](file:///c:/Users/alfredo/Desktop/portero%20ip/app-movil/lib/services/intercom_service.dart) (`ec074d4`) para pedir solo audio local (`audio: true, video: false`) y recibir video remoto sin abrir la cámara frontal.
+  - APK compilado (`107.604.863` bytes, SHA-256 `8f716c08298ede90d7dbac9eaa458415e7310632d939d91753bd90bc73c66fdf`) subido al VPS en `/opt/portero-ip/porterocloud.apk` y verificado en `/instalar` y `/porterocloud.apk` (`HTTP 200`).
+  - **Pendiente en la app:** en las pruebas del celular figuró `OFFLINE` (en Nginx/Asterisk no entró ningún `/ws` desde `sip_ua`, mientras que Chrome `/vecino` en el mismo celular/4G sí conectó `101-webrtc` como `EN LÍNEA (WSS)`). Falta agregar `transportType = TransportType.WS` y mostrar errores de `transportStateChanged` en `intercom_service.dart` + recompilar APK.
+- **Diagnóstico de por qué no se ve la cámara del `8000`:**
+  - **En Linphone (`101`):** Linphone envía un **re-INVITE con `a=recvonly`** apenas atiende el `8000`, y el `DS-KD9203-ME6` congela el video ante re-INVITEs.
+  - **En `/vecino` (`101-webrtc` en Chrome):**
+    1. Se corrigió en [app.py](file:///c:/Users/alfredo/Desktop/portero%20ip/panel-admin/app.py) el error `PJ_ETOOMANY` en `pjproject` filtrando el SDP de video a solo H.264 (`compactVideoSdp`), se agregó `muted` a `<video id="remoteVideo">`, `Cache-Control: no-store`, reinicio limpio de sesión y reescritura de `a=recvonly` → `a=sendrecv` en el SDP saliente.
+    2. En el trace de `00:05:18`, Asterisk negoció `200 OK` con `8000` (`m=video 9856 ... H264/90000`, **`profile-level-id=4D001F`** Main Profile) y devolvió a Chrome `m=video 15576 ... H264/90000` (`profile-level-id=42001F` Baseline, `a=sendonly`).
+- **Próximos pasos al retomar:**
+  1. Recargar `/vecino` (ya desplegado sin caché y con diagnóstico `ICE: ...` / `Track recibido: ...` en pantalla) y tocar **Ver Cámara (8000)** para confirmar si el bloqueo es ICE/DTLS en 4G o el perfil H.264 (`4D001F` Main vs `42001F` Baseline).
+  2. Si el `8000` está enviando H.264 **Main Profile (`4D001F`)** en lugar de **Baseline (`42001F`)**, cambiar el perfil H.264 del canal `101`/`102` del `DS-KD9203-ME6` a `Baseline` vía ISAPI (o Tailscale) y hacer una captura `tcpdump` de RTP durante una llamada `101-webrtc -> 8000` para confirmar si `8000` envía paquetes de video.
+  3. Replicar los ajustes de SDP/transporte en `app-movil` (`TransportType.WS` + `compactVideoSdp` + error visible en `transportStateChanged`) y publicar el nuevo APK.
+
+
 
 
 
