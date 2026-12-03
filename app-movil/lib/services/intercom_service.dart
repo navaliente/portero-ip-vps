@@ -212,23 +212,30 @@ class IntercomService extends ChangeNotifier implements SipUaHelperListener {
       'Frente de calle KD9203 (Ext. ${config!.doorExten})',
     );
 
-    final mediaConstraints = <String, dynamic>{
-      'audio': true,
-      'video': {
+    try {
+      final mediaConstraints = <String, dynamic>{
+        'audio': true,
+        'video': false,
+      };
+      final stream = await navigator.mediaDevices.getUserMedia(mediaConstraints);
+      final callOptions = _helper.buildCallOptions(false);
+      callOptions['rtcOfferConstraints'] = {
         'mandatory': {
-          'minWidth': '640',
-          'minHeight': '480',
-          'minFrameRate': '15',
+          'OfferToReceiveAudio': true,
+          'OfferToReceiveVideo': true,
         },
-        'facingMode': 'user',
-      },
-    };
-    final stream = await navigator.mediaDevices.getUserMedia(mediaConstraints);
-    _helper.call(
-      'sip:${config!.doorExten}@${config!.sipHost}',
-      voiceOnly: false,
-      mediaStream: stream,
-    );
+        'optional': [],
+      };
+      _helper.call(
+        'sip:${config!.doorExten}@${config!.sipHost}',
+        voiceOnly: false,
+        mediaStream: stream,
+        customOptions: callOptions,
+      );
+    } catch (e) {
+      lastErrorMessage = 'Error iniciando llamada: $e';
+      notifyListeners();
+    }
   }
 
   /// Atiende la llamada entrante del portero KD9203 con audio y video H.264
@@ -237,18 +244,31 @@ class IntercomService extends ChangeNotifier implements SipUaHelperListener {
     _currentCallWasAnswered = true;
     HapticFeedback.mediumImpact();
 
-    final mediaConstraints = <String, dynamic>{
-      'audio': true,
-      'video': true,
-    };
-    final stream = await navigator.mediaDevices.getUserMedia(mediaConstraints);
-    activeCall!.answer(
-      _helper.buildCallOptions(false),
-      mediaStream: stream,
-    );
-    await Helper.setSpeakerphoneOn(true);
-    isSpeakerOn = true;
-    notifyListeners();
+    try {
+      final mediaConstraints = <String, dynamic>{
+        'audio': true,
+        'video': false,
+      };
+      final stream = await navigator.mediaDevices.getUserMedia(mediaConstraints);
+      final answerOptions = _helper.buildCallOptions(false);
+      answerOptions['rtcAnswerConstraints'] = {
+        'mandatory': {
+          'OfferToReceiveAudio': true,
+          'OfferToReceiveVideo': true,
+        },
+        'optional': [],
+      };
+      activeCall!.answer(
+        answerOptions,
+        mediaStream: stream,
+      );
+      await Helper.setSpeakerphoneOn(true);
+      isSpeakerOn = true;
+      notifyListeners();
+    } catch (e) {
+      lastErrorMessage = 'Error atendiendo llamada: $e';
+      notifyListeners();
+    }
   }
 
   /// Envía el pulso DTMF '#' (o código secundario) para accionar el relé del KD9203
@@ -352,6 +372,9 @@ class IntercomService extends ChangeNotifier implements SipUaHelperListener {
       }
     } else if (state.state == CallStateEnum.ENDED ||
         state.state == CallStateEnum.FAILED) {
+      if (state.state == CallStateEnum.FAILED) {
+        lastErrorMessage = 'Llamada fallida (${state.cause ?? "sin detalle"})';
+      }
       if (!_currentCallIsOutgoing && !_currentCallWasAnswered) {
         _recordEvent(
           AccessEventType.ringMissed,
