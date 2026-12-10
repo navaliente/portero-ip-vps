@@ -609,7 +609,7 @@ def provision_two_towers_9_floors() -> tuple[bool, str]:
         p2_pass = secrets.token_urlsafe(9)[:12]
         blocks.append(
             f"\n; --- Portero 2 (8001 - Torre E-H) agregado {now_str} ---\n"
-            f"[8001](endpoint-base)\nauth=8001-auth\naors=8001\ncallerid=\"Portero 2 E-H\" <8001>\ndtmf_mode=auto\n\n"
+            f"[8001](endpoint-base)\nauth=8001-auth\naors=8001\ncallerid=\"Portero 2 E-H\" <8001>\ndtmf_mode=auto\nmedia_encryption=no\nmedia_encryption_optimistic=no\n\n"
             f"[8001-auth](auth-base)\nusername=8001\npassword={p2_pass}\n\n"
             f"[8001](aor-portero)\n"
         )
