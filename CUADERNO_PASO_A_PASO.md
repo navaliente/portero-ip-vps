@@ -365,6 +365,23 @@ Para que el portero y las llamadas de voz/video atraviesen el firewall perimetra
   2. Si el `8000` está enviando H.264 **Main Profile (`4D001F`)** en lugar de **Baseline (`42001F`)**, cambiar el perfil H.264 del canal `101`/`102` del `DS-KD9203-ME6` a `Baseline` vía ISAPI (o Tailscale) y hacer una captura `tcpdump` de RTP durante una llamada `101-webrtc -> 8000` para confirmar si `8000` envía paquetes de video.
   3. Replicar los ajustes de SDP/transporte en `app-movil` (`TransportType.WS` + `compactVideoSdp` + error visible en `transportStateChanged`) y publicar el nuevo APK.
 
+---
+
+### 6. Estado al 08–10/12/2026 — Video HD 1280×720 H.264 RESUELTO (WebRTC + Linphone + PorteroCloud v1.1.1)
+- **Causas raíz definitivas encontradas en Asterisk 20.6.0 (`138.219.41.163`) frente al Hikvision `DS-KD9203-ME6` (`YATE/5.5.0`):**
+  1. **Descarte silencioso de paquetes RTP `type 96` (`res_pjsip_sdp_rtp.so`):** Al llamar al `8000`, Asterisk ofrece H.264 en PT `99`, pero `YATE/5.5.0` responde `200 OK` con PT `96` y transmite RTP usando PT `96` (incumpliendo RFC 3264). Como Asterisk solo llamaba `ast_rtp_codecs_payloads_xover()` cuando `is_offer == 1`, la tabla RX de `8000` esperaba solo PT `99` y descartaba el 100% del video `type 96`.
+     - **Solución aplicada en VPS (`/usr/src/ast-pt96` → `/usr/lib/x86_64-linux-gnu/asterisk/modules/res_pjsip_sdp_rtp.so`):** habilitado `ast_rtp_codecs_payloads_xover()` también en respuestas SDP (backup original en `/root/res_pjsip_sdp_rtp.so.orig`).
+  2. **Incompatibilidad de perfil H.264 `4D001F` (Main del KD9203) vs `42801F` (Baseline de Linphone) en `res_format_attr_h264.so`:** `h264_cmp()` devolvía `AST_FORMAT_CMP_NOT_EQUAL` al comparar `PROFILE_IDC` `0x4D` contra `0x42`, provocando que `ast_rtp_codecs_payload_code_tx()` no encontrara el PT negociado por Linphone (`97`) y enviara H.264 con el PT estático `99` (que en Linphone corresponde a `VP8`).
+     - **Solución aplicada en VPS (`/usr/lib/x86_64-linux-gnu/asterisk/modules/res_format_attr_h264.so`):** `h264_cmp()` retorna `AST_FORMAT_CMP_EQUAL` para que Asterisk siempre utilice el PT H.264 negociado por cada cliente (`97` en Linphone, `116` en Chrome/WebRTC; backup original en `/root/res_format_attr_h264.so.orig`).
+  3. **WebRTC `/vecino` (`panel-admin/app.py` + `asterisk/pjsip.conf`):**
+     - `bundle=no` en `[endpoint-webrtc]` (puertos UDP DTLS/SRTP separados para audio y video) y `;stunaddr` deshabilitado en `/etc/asterisk/rtp.conf`.
+     - `compactVideoSdp` (solo H.264, sin `extmap` ni candidatos IPv6), `bundlePolicy: 'max-compat'`, finalización rápida ICE en `2s` (`e.ready()`), y audio silencioso de respaldo (`getMonitorAudioStream`) tanto en `startMonitor()` como en `answerCall()`.
+     - **Verificación automatizada en Chrome contra `8000`:** `ICE: connected`, video **HD `1280×720`** decodificado (`2055` paquetes / `2.76 MB` / `112` cuadros en 15s) y audio bidireccional (`72 KB`).
+  4. **App Android `PorteroCloud` (`app-movil` v1.1.1+3):**
+     - Corregido en [intercom_service.dart](file:///c:/Users/alfredo/Desktop/portero%20ip/app-movil/lib/services/intercom_service.dart): agregado `..transportType = TransportType.WS` en `UaSettings` (evita la excepción nula en `sip_ua` que dejaba la app `OFFLINE`), `..iceGatheringTimeout = 2000`, `..sessionTimers = false`, `bundlePolicy: 'max-compat'`, compactación SDP H.264 vía `offerModifiers`, y enlace directo a `call.peerConnection` / `getReceivers()` para adjuntar la pista remota de video H.264 incluso sin `a=msid`.
+  5. **Plantilla Linphone (`push/linphone-provisioning-template.xml`):** agregado `media_encryption=none` para evitar `488 Not Acceptable Here` por SRTP (`RTP/SAVP`).
+
+
 
 
 

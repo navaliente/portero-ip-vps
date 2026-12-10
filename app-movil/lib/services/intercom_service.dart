@@ -32,6 +32,8 @@ class IntercomService extends ChangeNotifier implements SipUaHelperListener {
   int callDurationSeconds = 0;
   Timer? _callTimer;
   Timer? _reconnectTimer;
+  RTCPeerConnection? _boundPc;
+  MediaStream? _syntheticRemoteStream;
   bool _currentCallWasAnswered = false;
   bool _currentCallIsOutgoing = false;
 
@@ -113,7 +115,7 @@ class IntercomService extends ChangeNotifier implements SipUaHelperListener {
     if (raw != null && raw.isNotEmpty) {
       config = ApartmentConfig.fromJson(jsonDecode(raw));
       notifyListeners();
-      connectSip();
+      await connectSip();
     }
   }
 
@@ -144,7 +146,7 @@ class IntercomService extends ChangeNotifier implements SipUaHelperListener {
     lastErrorMessage = null;
     notifyListeners();
 
-    connectSip();
+    await connectSip();
     final tokenToUse = fcmToken ?? fcmTokenCache;
     if (tokenToUse != null && tokenToUse.isNotEmpty) {
       await registerPushTokenOnVps(tokenToUse);
@@ -171,36 +173,201 @@ class IntercomService extends ChangeNotifier implements SipUaHelperListener {
     } catch (_) {}
   }
 
-  void connectSip() {
+  Future<void> connectSip() async {
     final cfg = config;
     if (cfg == null) return;
     _reconnectTimer?.cancel();
     lastErrorMessage = null;
 
     final settings = UaSettings()
+      ..transportType = TransportType.WS
       ..webSocketUrl = cfg.wsUrl
       ..webSocketSettings.allowBadCertificate = true
       ..uri = 'sip:${cfg.exten}-webrtc@${cfg.sipHost}'
       ..authorizationUser = cfg.exten
       ..password = cfg.password
       ..displayName = 'Depto ${cfg.exten}'
-      ..userAgent = 'PorteroIP-Pro/1.1'
+      ..userAgent = 'PorteroIP-Pro/1.1.1'
       ..dtmfMode = DtmfMode.RFC2833
+      ..sessionTimers = false
+      ..iceGatheringTimeout = 2000
       ..iceServers = [
         {'urls': 'stun:stun.l.google.com:19302'},
+        {'urls': 'stun:stun1.l.google.com:19302'},
       ];
 
     try {
-      _helper.start(settings);
+      // Timeout de 15 segundos para la conexión WebSocket/SIP
+      await _helper.start(settings).timeout(const Duration(seconds: 15));
+    } on TimeoutException {
+      lastErrorMessage = 'Tiempo de espera agotado conectando al servidor SIP/WSS';
+      notifyListeners();
     } catch (e) {
-      lastErrorMessage = e.toString();
+      lastErrorMessage = 'Error conectando WSS: $e';
       notifyListeners();
     }
+  }
+
+  /// Compacta la sección m=video del SDP local dejando sólo H.264 (evita PJ_ETOOMANY en Asterisk)
+  static String _compactVideoSdpString(String sdp) {
+    if (sdp.isEmpty) return sdp;
+    final sections = sdp.split(RegExp(r'(?=^m=)', multiLine: true));
+    final rtpmapH264 =
+        RegExp(r'^a=rtpmap:(\d+)\s+H264\/90000', caseSensitive: false);
+    final ptAttr = RegExp(r'^a=(?:rtpmap|fmtp|rtcp-fb):(\d+)\b');
+    final ipv6Cand = RegExp(r'^a=candidate:.*:[0-9a-fA-F:]+\s');
+
+    return sections.map((sec) {
+      if (sec.startsWith('v=')) return sec;
+      final lines = sec
+          .split(RegExp(r'\r?\n'))
+          .where((l) => !ipv6Cand.hasMatch(l))
+          .toList();
+      if (!sec.startsWith('m=video ')) return lines.join('\r\n');
+
+      final h264Pts = <String>[];
+      final preferredPts = <String>[];
+      for (final line in lines) {
+        final m = rtpmapH264.firstMatch(line);
+        if (m != null) {
+          final pt = m.group(1)!;
+          h264Pts.add(pt);
+          final hasBaseline = lines.any((x) =>
+              x.startsWith('a=fmtp:$pt ') &&
+              x.toLowerCase().contains('profile-level-id=42001f') &&
+              x.contains('packetization-mode=1'));
+          final hasMain = lines.any((x) =>
+              x.startsWith('a=fmtp:$pt ') &&
+              x.toLowerCase().contains('profile-level-id=4d001f') &&
+              x.contains('packetization-mode=1'));
+          if (hasBaseline) preferredPts.add(pt);
+          else if (hasMain) preferredPts.add(pt);
+        }
+      }
+      if (h264Pts.isEmpty) return lines.join('\r\n');
+
+      final ptSet = h264Pts.toSet();
+      final orderedPts = <String>[
+        ...preferredPts,
+        ...h264Pts.where((p) => !preferredPts.contains(p)),
+      ];
+
+      final out = <String>[];
+      for (final l in lines) {
+        if (l.startsWith('m=video ')) {
+          final parts = l.split(' ');
+          if (parts.length >= 4) {
+            out.add('${parts.sublist(0, 3).join(' ')} ${orderedPts.join(' ')}');
+            continue;
+          }
+        }
+        final pm = ptAttr.firstMatch(l);
+        if (pm != null && !ptSet.contains(pm.group(1))) continue;
+        if (l.startsWith('a=extmap:')) continue;
+        out.add(l);
+      }
+      return out.join('\r\n');
+    }).join('');
+  }
+
+  Future<RTCSessionDescription> _compactSdpModifier(
+      RTCSessionDescription desc) async {
+    final raw = desc.sdp;
+    if (raw == null || raw.isEmpty) return desc;
+    return RTCSessionDescription(_compactVideoSdpString(raw), desc.type);
+  }
+
+  Map<String, dynamic> _prepareVideoCallOptions({required bool isAnswer}) {
+    final opts = _helper.buildCallOptions(false);
+    final pcConfig =
+        (opts['pcConfig'] as Map<String, dynamic>?) ?? <String, dynamic>{};
+    pcConfig['bundlePolicy'] = 'max-compat';
+    opts['pcConfig'] = pcConfig;
+    opts['mediaConstraints'] = <String, dynamic>{
+      'audio': true,
+      'video': false,
+    };
+
+    final modifiers =
+        <Future<RTCSessionDescription> Function(RTCSessionDescription)>[
+      _compactSdpModifier,
+    ];
+
+    final key = isAnswer ? 'rtcAnswerConstraints' : 'rtcOfferConstraints';
+    opts[key] = <String, dynamic>{
+      'mandatory': <String, dynamic>{
+        'OfferToReceiveAudio': true,
+        'OfferToReceiveVideo': true,
+      },
+      'optional': <dynamic>[],
+      'offerModifiers': modifiers,
+    };
+    return opts;
+  }
+
+  Future<MediaStream?> _acquireAudioOnlyStream() async {
+    try {
+      return await navigator.mediaDevices.getUserMedia(<String, dynamic>{
+        'audio': true,
+        'video': false,
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _attachRemoteVideoTrack(MediaStreamTrack track) async {
+    if (track.kind != 'video') return;
+    final current = remoteRenderer.srcObject;
+    if (current != null &&
+        current.getVideoTracks().any((t) => t.id == track.id)) {
+      return;
+    }
+    try {
+      final stream =
+          _syntheticRemoteStream ?? await createLocalMediaStream('kd9203_remote');
+      _syntheticRemoteStream = stream;
+      await stream.addTrack(track);
+      remoteRenderer.srcObject = stream;
+      await Helper.setSpeakerphoneOn(isSpeakerOn);
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> _bindCallPeerConnection(Call call) async {
+    final pc = call.peerConnection;
+    if (pc == null) return;
+    if (!identical(pc, _boundPc)) {
+      _boundPc = pc;
+      final prevOnTrack = pc.onTrack;
+      pc.onTrack = (RTCTrackEvent event) {
+        prevOnTrack?.call(event);
+        if (event.streams.isNotEmpty) {
+          remoteRenderer.srcObject = event.streams.first;
+          Helper.setSpeakerphoneOn(isSpeakerOn);
+          notifyListeners();
+        } else if (event.track.kind == 'video') {
+          _attachRemoteVideoTrack(event.track);
+        }
+      };
+    }
+    try {
+      final receivers = await pc.getReceivers();
+      for (final r in receivers) {
+        final t = r.track;
+        if (t != null && t.kind == 'video') {
+          await _attachRemoteVideoTrack(t);
+        }
+      }
+    } catch (_) {}
   }
 
   /// Llama al frente de calle KD9203 (Extensión 8000) para monitorear cámara en vivo
   Future<void> monitorDoorCamera() async {
     if (config == null) return;
+    if (!isRegistered) {
+      await connectSip();
+    }
     _currentCallIsOutgoing = true;
     _currentCallWasAnswered = false;
     isMicMuted = false;
@@ -213,25 +380,25 @@ class IntercomService extends ChangeNotifier implements SipUaHelperListener {
     );
 
     try {
-      final mediaConstraints = <String, dynamic>{
-        'audio': true,
-        'video': false,
-      };
-      final stream = await navigator.mediaDevices.getUserMedia(mediaConstraints);
-      final callOptions = _helper.buildCallOptions(false);
-      callOptions['rtcOfferConstraints'] = {
-        'mandatory': {
-          'OfferToReceiveAudio': true,
-          'OfferToReceiveVideo': true,
-        },
-        'optional': [],
-      };
-      _helper.call(
+      final stream = await _acquireAudioOnlyStream();
+      final callOptions = _prepareVideoCallOptions(isAnswer: false);
+      if (stream == null) {
+        callOptions['mediaConstraints'] = <String, dynamic>{
+          'audio': false,
+          'video': false,
+        };
+      }
+      final ok = await _helper.call(
         'sip:${config!.doorExten}@${config!.sipHost}',
         voiceOnly: false,
         mediaStream: stream,
         customOptions: callOptions,
       );
+      if (!ok) {
+        lastErrorMessage =
+            'SIP aún no conectado al servidor (${config!.wsUrl})';
+        notifyListeners();
+      }
     } catch (e) {
       lastErrorMessage = 'Error iniciando llamada: $e';
       notifyListeners();
@@ -245,25 +412,21 @@ class IntercomService extends ChangeNotifier implements SipUaHelperListener {
     HapticFeedback.mediumImpact();
 
     try {
-      final mediaConstraints = <String, dynamic>{
-        'audio': true,
-        'video': false,
-      };
-      final stream = await navigator.mediaDevices.getUserMedia(mediaConstraints);
-      final answerOptions = _helper.buildCallOptions(false);
-      answerOptions['rtcAnswerConstraints'] = {
-        'mandatory': {
-          'OfferToReceiveAudio': true,
-          'OfferToReceiveVideo': true,
-        },
-        'optional': [],
-      };
+      final stream = await _acquireAudioOnlyStream();
+      final answerOptions = _prepareVideoCallOptions(isAnswer: true);
+      if (stream == null) {
+        answerOptions['mediaConstraints'] = <String, dynamic>{
+          'audio': false,
+          'video': false,
+        };
+      }
       activeCall!.answer(
         answerOptions,
         mediaStream: stream,
       );
       await Helper.setSpeakerphoneOn(true);
       isSpeakerOn = true;
+      await _bindCallPeerConnection(activeCall!);
       notifyListeners();
     } catch (e) {
       lastErrorMessage = 'Error atendiendo llamada: $e';
@@ -338,7 +501,8 @@ class IntercomService extends ChangeNotifier implements SipUaHelperListener {
   void registrationStateChanged(RegistrationState state) {
     registrationState = state.state ?? RegistrationStateEnum.NONE;
     if (registrationState == RegistrationStateEnum.REGISTRATION_FAILED) {
-      lastErrorMessage = 'Fallo de autenticación SIP (${state.cause ?? "ver clave"})';
+      lastErrorMessage =
+          'Fallo de autenticación SIP (${state.cause ?? "ver clave"})';
     } else if (registrationState == RegistrationStateEnum.REGISTERED) {
       lastErrorMessage = null;
     }
@@ -350,6 +514,14 @@ class IntercomService extends ChangeNotifier implements SipUaHelperListener {
     activeCall = call;
     callState = state.state;
 
+    if (state.state == CallStateEnum.CALL_INITIATION ||
+        state.state == CallStateEnum.CONNECTING ||
+        state.state == CallStateEnum.PROGRESS ||
+        state.state == CallStateEnum.ACCEPTED ||
+        state.state == CallStateEnum.CONFIRMED) {
+      _bindCallPeerConnection(call);
+    }
+
     if (state.state == CallStateEnum.PROGRESS &&
         call.direction == Direction.incoming) {
       _currentCallIsOutgoing = false;
@@ -358,6 +530,7 @@ class IntercomService extends ChangeNotifier implements SipUaHelperListener {
     } else if (state.state == CallStateEnum.CONFIRMED) {
       _currentCallWasAnswered = true;
       _startCallTimer();
+      Helper.setSpeakerphoneOn(isSpeakerOn);
       if (!_currentCallIsOutgoing) {
         _recordEvent(
           AccessEventType.ringAnswered,
@@ -367,8 +540,11 @@ class IntercomService extends ChangeNotifier implements SipUaHelperListener {
       }
     } else if (state.state == CallStateEnum.STREAM && state.stream != null) {
       if (state.originator == Originator.remote) {
-        remoteRenderer.srcObject = state.stream;
-        Helper.setSpeakerphoneOn(true);
+        if (state.stream!.getVideoTracks().isNotEmpty ||
+            remoteRenderer.srcObject == null) {
+          remoteRenderer.srcObject = state.stream;
+        }
+        Helper.setSpeakerphoneOn(isSpeakerOn);
       }
     } else if (state.state == CallStateEnum.ENDED ||
         state.state == CallStateEnum.FAILED) {
@@ -385,6 +561,8 @@ class IntercomService extends ChangeNotifier implements SipUaHelperListener {
       _stopCallTimer();
       callDurationSeconds = 0;
       remoteRenderer.srcObject = null;
+      _syntheticRemoteStream = null;
+      _boundPc = null;
       activeCall = null;
     }
     notifyListeners();
@@ -394,6 +572,9 @@ class IntercomService extends ChangeNotifier implements SipUaHelperListener {
   void transportStateChanged(TransportState state) {
     transportState = state.state;
     if (state.state == TransportStateEnum.DISCONNECTED && config != null) {
+      if (!isRegistered && state.cause != null) {
+        lastErrorMessage = 'WSS desconectado (${state.cause})';
+      }
       _reconnectTimer?.cancel();
       _reconnectTimer = Timer(const Duration(seconds: 5), () {
         if (!isRegistered) connectSip();

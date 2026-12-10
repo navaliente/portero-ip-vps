@@ -534,8 +534,11 @@ def get_asterisk_aor_status() -> dict[str, dict]:
     result: dict[str, dict] = {}
     try:
         out = subprocess.check_output(
-            ["asterisk", "-rx", "pjsip show aors"], text=True, stderr=subprocess.DEVNULL
+            ["asterisk", "-rx", "pjsip show aors"],
+            text=True, stderr=subprocess.DEVNULL, timeout=5,
         )
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError, FileNotFoundError, OSError):
+        return result
         # Formato típico: Aor:  101   5
         # Contact:  101/sip:101@...  Avail  ...
         current_aor = None
@@ -587,7 +590,10 @@ def add_neighbor_extension(exten: str, password: str) -> tuple[bool, str]:
     with open(PJSIP_EXTRA, "a", encoding="utf-8") as f:
         f.write(block)
 
-    subprocess.run(["asterisk", "-rx", "module reload res_pjsip.so"], check=False)
+    try:
+        subprocess.run(["asterisk", "-rx", "module reload res_pjsip.so"], check=False, timeout=10)
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
+        pass
     return True, f"Departamento {exten} creado exitosamente."
 
 
@@ -630,7 +636,10 @@ def provision_two_towers_9_floors() -> tuple[bool, str]:
     with open(PJSIP_EXTRA, "a", encoding="utf-8") as f:
         f.write("".join(blocks))
 
-    subprocess.run(["asterisk", "-rx", "module reload res_pjsip.so"], check=False)
+    try:
+        subprocess.run(["asterisk", "-rx", "module reload res_pjsip.so"], check=False, timeout=10)
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
+        pass
     return True, f"Se crearon {created} extensiones (Portero 2: 8001 + 9 pisos A-D y E-H) en Asterisk."
 
 
@@ -652,7 +661,10 @@ def delete_neighbor_extension(exten: str) -> tuple[bool, str]:
     with open(PJSIP_EXTRA, "w", encoding="utf-8") as f:
         f.write(new_content)
 
-    subprocess.run(["asterisk", "-rx", "module reload res_pjsip.so"], check=False)
+    try:
+        subprocess.run(["asterisk", "-rx", "module reload res_pjsip.so"], check=False, timeout=10)
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
+        pass
     return True, f"Departamento {exten} eliminado."
 
 
@@ -2577,7 +2589,29 @@ class PorteroAdminHandler(http.server.BaseHTTPRequestHandler):
             if (!cameraTimer) cameraTimer = setInterval(refreshFrame, 350);
         }}
 
-        function startMonitor() {{
+        async function getMonitorAudioStream() {{
+            try {{
+                if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {{
+                    return await navigator.mediaDevices.getUserMedia({{ audio: true, video: false }});
+                }}
+            }} catch (_) {{}}
+            try {{
+                const Ctx = window.AudioContext || window.webkitAudioContext;
+                const ctx = new Ctx();
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                gain.gain.value = 0;
+                const dest = ctx.createMediaStreamDestination();
+                osc.connect(gain);
+                gain.connect(dest);
+                osc.start();
+                return dest.stream;
+            }} catch (_) {{
+                return null;
+            }}
+        }}
+
+        async function startMonitor() {{
             stopRingingLoop();
             startCameraFeed();
             if (!ua) {{
@@ -2589,11 +2623,17 @@ class PorteroAdminHandler(http.server.BaseHTTPRequestHandler):
                 currentSession = null;
             }}
             try {{
-                ua.call('sip:' + DOOR_EXTEN + '@138.219.41.163', {{
-                    mediaConstraints: {{ audio: true, video: false }},
+                const localStream = await getMonitorAudioStream();
+                const callOpts = {{
                     rtcOfferConstraints: {{ offerToReceiveAudio: true, offerToReceiveVideo: true }},
-                    pcConfig: {{ iceServers: [{{ urls: 'stun:stun.l.google.com:19302' }}, {{ urls: 'stun:stun1.l.google.com:19302' }}] }}
-                }});
+                    pcConfig: {{ bundlePolicy: 'max-compat', iceServers: [{{ urls: 'stun:stun.l.google.com:19302' }}, {{ urls: 'stun:stun1.l.google.com:19302' }}] }}
+                }};
+                if (localStream) {{
+                    callOpts.mediaStream = localStream;
+                }} else {{
+                    callOpts.mediaConstraints = {{ audio: true, video: false }};
+                }}
+                ua.call('sip:' + DOOR_EXTEN + '@138.219.41.163', callOpts);
             }} catch (err) {{
                 document.getElementById('callStatusSub').innerText = 'Error al llamar: ' + (err && err.message ? err.message : err);
             }}
@@ -2615,11 +2655,17 @@ class PorteroAdminHandler(http.server.BaseHTTPRequestHandler):
             try {{ document.getElementById('remoteAudio').play().catch(() => {{}}); }} catch (_) {{}}
             if (currentSession && currentSession.isInProgress()) {{
                 try {{
-                    currentSession.answer({{
-                        mediaConstraints: {{ audio: true, video: false }},
+                    const localStream = await getMonitorAudioStream();
+                    const ansOpts = {{
                         rtcAnswerConstraints: {{ offerToReceiveAudio: true, offerToReceiveVideo: true }},
-                        pcConfig: {{ iceServers: [{{ urls: 'stun:stun.l.google.com:19302' }}, {{ urls: 'stun:stun1.l.google.com:19302' }}] }}
-                    }});
+                        pcConfig: {{ bundlePolicy: 'max-compat', iceServers: [{{ urls: 'stun:stun.l.google.com:19302' }}, {{ urls: 'stun:stun1.l.google.com:19302' }}] }}
+                    }};
+                    if (localStream) {{
+                        ansOpts.mediaStream = localStream;
+                    }} else {{
+                        ansOpts.mediaConstraints = {{ audio: true, video: false }};
+                    }}
+                    currentSession.answer(ansOpts);
                 }} catch (_) {{}}
             }}
             if (IS_LOCAL) {{
@@ -2704,31 +2750,40 @@ class PorteroAdminHandler(http.server.BaseHTTPRequestHandler):
             }} catch (_) {{}}
         }}
 
-        function compactVideoSdp(sdp) {{
+        function compactVideoSdp(sdp, sdpType) {{
             if (!sdp) return sdp;
             const sections = sdp.split(/(?=^m=)/m);
             return sections.map((sec) => {{
-                if (!sec.startsWith('m=video ')) return sec;
-                const lines = sec.split(/\\r?\\n/);
-                const h264Pts = new Set();
-                for (const l of lines) {{
-                    const m = l.match(/^a=rtpmap:(\\d+)\\s+H264\\/90000/i);
-                    if (m) h264Pts.add(m[1]);
+                if (sec.startsWith('v=')) return sec;
+                let lines = sec.split(/\\r?\\n/).filter((l) => !/^a=candidate:.*:[0-9a-fA-F:]+\\s/.test(l));
+                if (!sec.startsWith('m=video ')) return lines.join('\\r\\n');
+                const h264Pts = [];
+                const preferred = [];
+                for (let i = 0; i < lines.length; i++) {{
+                    const m = lines[i].match(/^a=rtpmap:(\\d+)\\s+H264\\/90000/i);
+                    if (m) {{
+                        const pt = m[1];
+                        h264Pts.push(pt);
+                        const hasMain = lines.some((x) => x.startsWith('a=fmtp:' + pt + ' ') && /profile-level-id=4d001f/i.test(x) && /packetization-mode=1/.test(x));
+                        if (hasMain) preferred.push(pt);
+                    }}
                 }}
-                if (h264Pts.size === 0) return sec;
+                if (h264Pts.length === 0) return lines.join('\\r\\n');
+                const ptSet = new Set(h264Pts);
+                const orderedPts = [...preferred, ...h264Pts.filter((p) => !preferred.includes(p))];
                 const out = [];
                 for (const l of lines) {{
                     if (l.startsWith('m=video ')) {{
                         const parts = l.split(' ');
                         if (parts.length >= 4) {{
-                            out.push(parts.slice(0, 3).join(' ') + ' ' + Array.from(h264Pts).join(' '));
+                            out.push(parts.slice(0, 3).join(' ') + ' ' + orderedPts.join(' '));
                             continue;
                         }}
                     }}
                     const ptMatch = l.match(/^a=(?:rtpmap|fmtp|rtcp-fb):(\\d+)\\b/);
-                    if (ptMatch && !h264Pts.has(ptMatch[1])) continue;
+                    if (ptMatch && !ptSet.has(ptMatch[1])) continue;
                     if (l.startsWith('a=extmap:')) continue;
-                    if (l === 'a=recvonly') {{
+                    if (l === 'a=recvonly' && (!sdpType || sdpType === 'offer')) {{
                         out.push('a=sendrecv');
                         continue;
                     }}
@@ -2738,42 +2793,106 @@ class PorteroAdminHandler(http.server.BaseHTTPRequestHandler):
             }}).join('');
         }}
 
+        function handleRemoteTrack(track, stream, pc) {{
+            const sub = document.getElementById('callStatusSub');
+            if (sub) sub.innerText = 'Track recibido: ' + track.kind + ' (ICE: ' + (pc ? pc.iceConnectionState : '?') + ')';
+            const mediaStream = stream || new MediaStream([track]);
+            if (track.kind === 'video') {{
+                const v = document.getElementById('remoteVideo');
+                v.muted = true;
+                v.srcObject = mediaStream;
+                v.classList.remove('hidden');
+                document.getElementById('cameraPlaceholder').classList.add('hidden');
+                v.play().catch((err) => {{
+                    if (sub) sub.innerText = 'Video track play err: ' + (err && err.message ? err.message : err);
+                }});
+            }} else if (track.kind === 'audio') {{
+                const a = document.getElementById('remoteAudio');
+                a.srcObject = mediaStream;
+                a.play().catch(() => {{}});
+            }}
+        }}
+
+        function bindPeerConnection(pc) {{
+            if (!pc || pc._porteroBound) return;
+            pc._porteroBound = true;
+            const sub = document.getElementById('callStatusSub');
+            if (sub) sub.innerText = 'PC lista • ICE: ' + pc.iceConnectionState;
+            pc.addEventListener('iceconnectionstatechange', () => {{
+                const s = document.getElementById('callStatusSub');
+                if (s) s.innerText = 'ICE: ' + pc.iceConnectionState + ' • ' + (pc.connectionState || '');
+            }});
+            pc.addEventListener('track', (ev) => {{
+                const stream = ev.streams && ev.streams[0] ? ev.streams[0] : new MediaStream([ev.track]);
+                handleRemoteTrack(ev.track, stream, pc);
+            }});
+            try {{
+                for (const r of pc.getReceivers()) {{
+                    if (r.track) handleRemoteTrack(r.track, null, pc);
+                }}
+            }} catch (_) {{}}
+            const statsTimer = setInterval(async () => {{
+                if (pc.connectionState === 'closed' || pc.signalingState === 'closed') {{
+                    clearInterval(statsTimer);
+                    return;
+                }}
+                try {{
+                    const stats = await pc.getStats();
+                    let vBytes = 0, vPkts = 0, vFrames = 0, aBytes = 0;
+                    stats.forEach((rep) => {{
+                        if (rep.type === 'inbound-rtp' && rep.kind === 'video') {{
+                            vBytes += rep.bytesReceived || 0;
+                            vPkts += rep.packetsReceived || 0;
+                            vFrames += rep.framesDecoded || 0;
+                        }} else if (rep.type === 'inbound-rtp' && rep.kind === 'audio') {{
+                            aBytes += rep.bytesReceived || 0;
+                        }}
+                    }});
+                    const s = document.getElementById('callStatusSub');
+                    if (s) s.innerText = 'ICE: ' + pc.iceConnectionState + ' | Video: ' + vPkts + ' pkts (' + vBytes + 'B, ' + vFrames + ' dec) | Audio: ' + aBytes + 'B';
+                }} catch (_) {{}}
+            }}, 2000);
+        }}
+
+        function matchRemoteVideoAnswerSdp(sdp) {{
+            if (!sdp) return sdp;
+            const sections = sdp.split(/(?=^m=)/m);
+            return sections.map((sec) => {{
+                if (!sec.startsWith('m=video ')) return sec;
+                return sec.replace(/^a=sendrecv$/gm, 'a=sendonly');
+            }}).join('');
+        }}
+
         function attachSessionEvents(sess) {{
+            let iceReadySent = false;
+            sess.on('icecandidate', (e) => {{
+                if (!iceReadySent) {{
+                    iceReadySent = true;
+                    setTimeout(() => {{
+                        try {{ e.ready(); }} catch (_) {{}}
+                    }}, 2000);
+                }}
+            }});
             sess.on('sdp', (data) => {{
-                if (data.originator === 'local' && data.sdp) {{
+                if (!data.sdp) return;
+                if (data.originator === 'local') {{
                     try {{
-                        data.sdp = compactVideoSdp(data.sdp);
+                        data.sdp = compactVideoSdp(data.sdp, data.type);
                     }} catch (err) {{
                         console.error('compactVideoSdp error', err);
                     }}
+                }} else if (data.originator === 'remote' && data.type === 'answer') {{
+                    try {{
+                        data.sdp = matchRemoteVideoAnswerSdp(data.sdp);
+                    }} catch (err) {{
+                        console.error('matchRemoteVideoAnswerSdp error', err);
+                    }}
                 }}
             }});
-            sess.on('peerconnection', (e) => {{
-                const pc = e.peerconnection;
-                pc.addEventListener('iceconnectionstatechange', () => {{
-                    const sub = document.getElementById('callStatusSub');
-                    if (sub) sub.innerText = 'ICE: ' + pc.iceConnectionState + ' • ' + (pc.connectionState || '');
-                }});
-                pc.addEventListener('track', (ev) => {{
-                    const sub = document.getElementById('callStatusSub');
-                    if (sub) sub.innerText = 'Track recibido: ' + ev.track.kind + ' (ICE: ' + pc.iceConnectionState + ')';
-                    const stream = ev.streams && ev.streams[0] ? ev.streams[0] : new MediaStream([ev.track]);
-                    if (ev.track.kind === 'video') {{
-                        const v = document.getElementById('remoteVideo');
-                        v.muted = true;
-                        v.srcObject = stream;
-                        v.classList.remove('hidden');
-                        document.getElementById('cameraPlaceholder').classList.add('hidden');
-                        v.play().catch((err) => {{
-                            if (sub) sub.innerText = 'Video track play err: ' + (err && err.message ? err.message : err);
-                        }});
-                    }} else if (ev.track.kind === 'audio') {{
-                        const a = document.getElementById('remoteAudio');
-                        a.srcObject = stream;
-                        a.play().catch(() => {{}});
-                    }}
-                }});
-            }});
+            sess.on('peerconnection', (e) => bindPeerConnection(e.peerconnection));
+            sess.on('connecting', () => {{ if (sess.connection) bindPeerConnection(sess.connection); }});
+            sess.on('progress', () => {{ if (sess.connection) bindPeerConnection(sess.connection); }});
+            sess.on('accepted', () => {{ if (sess.connection) bindPeerConnection(sess.connection); }});
             sess.on('ended', (e) => endCall('Finalizada: ' + (e && e.cause ? e.cause : 'normal')));
             sess.on('failed', (e) => endCall('Fallo SIP/WebRTC: ' + (e && e.cause ? e.cause : 'desconocido')));
         }}
