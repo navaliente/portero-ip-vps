@@ -402,6 +402,10 @@ Para que el portero y las llamadas de voz/video atraviesen el firewall perimetra
   - Servicios con arranque automático tras reinicio: `asterisk`, `portero-panel`, `nginx` (`enabled`).
   - Paquete `asterisk` retenido con `apt-mark hold asterisk` para no sobrescribir los módulos compilados.
   - Respaldo de módulos parcheados, fuentes `.c` y `pjsip.conf.stable` en `/root/asterisk-patches-backup/`.
+- **Pendiente para próxima sesión (validación en 4G CGNAT):**
+  - Se cambió `firewall_policy` en `push/linphone-provisioning-template.xml` de `stun` a `none` (Asterisk ya resuelve el NAT simétrico 4G con `rtp_symmetric=yes` + `rewrite_contact=yes`).
+  - Al retomar: probar una llamada `101 -> 8000` desde **Linphone en 4G** (y transición Wi-Fi ↔ 4G) con captura SIP/RTP en vivo en el VPS para confirmar audio y video estables fuera de la red local.
+
 
 
 

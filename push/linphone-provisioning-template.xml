@@ -21,8 +21,8 @@
   </section>
 
   <section name="net">
-    <entry name="stun_server" overwrite="true">stun.l.google.com:19302</entry>
-    <entry name="firewall_policy" overwrite="true">stun</entry>
+    <!-- En 4G (CGNAT simétrico), Asterisk maneja el NAT con rtp_symmetric=yes y rewrite_contact=yes -->
+    <entry name="firewall_policy" overwrite="true">none</entry>
   </section>
 
   <section name="auth_info_0" overwrite="true">
