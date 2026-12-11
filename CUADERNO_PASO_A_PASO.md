@@ -379,7 +379,30 @@ Para que el portero y las llamadas de voz/video atraviesen el firewall perimetra
      - **Verificación automatizada en Chrome contra `8000`:** `ICE: connected`, video **HD `1280×720`** decodificado (`2055` paquetes / `2.76 MB` / `112` cuadros en 15s) y audio bidireccional (`72 KB`).
   4. **App Android `PorteroCloud` (`app-movil` v1.1.1+3):**
      - Corregido en [intercom_service.dart](file:///c:/Users/alfredo/Desktop/portero%20ip/app-movil/lib/services/intercom_service.dart): agregado `..transportType = TransportType.WS` en `UaSettings` (evita la excepción nula en `sip_ua` que dejaba la app `OFFLINE`), `..iceGatheringTimeout = 2000`, `..sessionTimers = false`, `bundlePolicy: 'max-compat'`, compactación SDP H.264 vía `offerModifiers`, y enlace directo a `call.peerConnection` / `getReceivers()` para adjuntar la pista remota de video H.264 incluso sin `a=msid`.
-  5. **Plantilla Linphone (`push/linphone-provisioning-template.xml`):** agregado `media_encryption=none` para evitar `488 Not Acceptable Here` por SRTP (`RTP/SAVP`).
+  5. **Plantilla Linphone (`push/linphone-provisioning-template.xml`):** configurada para aprovisionamiento automático por QR en **TCP (`5060;transport=tcp`)**, video automático en ambos sentidos (`automatically_initiate=1`, `automatically_accept=1`, `720p`), **solo H.264 activo** (`VP8`/`H265`/`AV1` deshabilitados), `media_encryption=none`, y DTMF `#` por RFC 2833.
+  6. **Parches definitivos en Asterisk 20.6.0 (blindados con `apt-mark hold asterisk` y respaldados en `/root/asterisk-patches-backup/`):**
+     - `res_pjsip_sdp_rtp.so`: habilita `xover` tx→rx en respuestas SDP y mapea `rx[96] = H264` cuando está libre en respuestas de video (`INVITE` y `re-INVITE`), resolviendo el comportamiento de `YATE/5.5.0` del KD9203 que transmite siempre en `type 96` incluso cuando su `200 OK` del `re-INVITE` declara `99`.
+     - `res_format_attr_h264.so`: `h264_cmp()` devuelve siempre `AST_FORMAT_CMP_EQUAL` (compatibilidad Main `4D001F` ↔ Baseline `42801F`) y `h264_generate_sdp_fmtp()` emite siempre **`packetization-mode=1`** cuando no viene explícito (indispensable para que Linphone decodifique paquetes fragmentados `FU-A` del KD9203 en llamadas salientes `101 -> 8000`).
+     - `pjsip.conf`: `[endpoint-base]` con `media_encryption=sdes` + `media_encryption_optimistic=yes` (acepta tanto SRTP por defecto de Linphone 6.x como RTP plano de MicroSIP/monitores en los 74 departamentos); `[8000]`/`[8001]` con `media_encryption=no`; `[endpoint-webrtc]` con `media_encryption=dtls` y `bundle=no`.
+  7. **APK `PorteroCloud v1.1.1+3` desplegado y verificado:** build GitHub Actions `48651905265` (`ee97e47`), subido a `/opt/portero-ip/porterocloud.apk` (`108,243,839` bytes, SHA-256 `0ee04d37e0f3429a4ff5478264011dd83feb3a8c493c1a6f4b49ba350089690a`), verificado `HTTP 200` en `/instalar` y `/porterocloud.apk`.
+
+---
+
+### 7. Checklist de Traslado del Portero `8000` a la Red de Claro (Plug & Play)
+- **Cómo quedó configurado el frente físico `DS-KD9203-ME6` (MAC `a4:d5:c2:64:37:11`):**
+  - **Red:** **`DHCP` (`addressingType=dynamic`)**. **No cambiar a IP fija antes de trasladarlo.** Al enchufarlo en Claro (`192.168.1.0/24`), tomará automáticamente IP, Gateway (`192.168.1.1`) y DNS de Claro sin quedar incomunicado.
+  - **SIP:** `proxy = 138.219.41.163`, `proxyPort = 19999` (evita SIP ALG de Claro en puerto `5060`), `userName = 8000`, `expires = 60s`.
+  - **Asterisk VPS:** `[8000]` no guarda ninguna IP fija del router (`rewrite_contact=yes`, `rtp_symmetric=yes`, `force_rport=yes`, `direct_media=no`). Si Claro cambia de IP pública o se corta la luz, el portero se re-registra solo en menos de 60 segundos.
+- **Pasos al instalarlo en la red de Claro:**
+  1. Enchufar el cable de red del portero preferentemente en **LAN 1** del módem/router de Claro (o switch conectado a LAN 1; evitar puertos aislados de IPTV).
+  2. Esperar ~30–60 segundos y verificar en `https://vps-6615824-x.dattaweb.com/superadmin` que **`P1(8000)` figure `ON`**.
+  3. Hacer una prueba de timbre desde el portero hacia `101` (o `202`) y una llamada saliente al `8000` desde Linphone/Web (`/vecino`) confirmando video, audio y apertura `#`.
+  4. *(Opcional, solo si se necesita IP local fija para administración/Tailscale)*: en el router de Claro hacer una **reserva DHCP por MAC `a4:d5:c2:64:37:11`** (ej. `192.168.1.186`), manteniendo el portero en modo DHCP para que nunca pierda acceso si algún día cambian el router.
+- **Protección de estabilidad en el VPS (`138.219.41.163`):**
+  - Servicios con arranque automático tras reinicio: `asterisk`, `portero-panel`, `nginx` (`enabled`).
+  - Paquete `asterisk` retenido con `apt-mark hold asterisk` para no sobrescribir los módulos compilados.
+  - Respaldo de módulos parcheados, fuentes `.c` y `pjsip.conf.stable` en `/root/asterisk-patches-backup/`.
+
 
 
 
