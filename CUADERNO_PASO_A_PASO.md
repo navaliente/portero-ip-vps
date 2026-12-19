@@ -406,6 +406,39 @@ Para que el portero y las llamadas de voz/video atraviesen el firewall perimetra
   - Se cambió `firewall_policy` en `push/linphone-provisioning-template.xml` de `stun` a `none` (Asterisk ya resuelve el NAT simétrico 4G con `rtp_symmetric=yes` + `rewrite_contact=yes`).
   - Al retomar: probar una llamada `101 -> 8000` desde **Linphone en 4G** (y transición Wi-Fi ↔ 4G) con captura SIP/RTP en vivo en el VPS para confirmar audio y video estables fuera de la red local.
 
+---
+
+### 8. Raspberry Pi Zero 2 W como Puente Tailscale (Acceso Remoto a la Red de Claro)
+Permite administrar los porteros (`DS-KD9203-ME6`) de la red de Claro (`192.168.1.0/24`) desde cualquier PC/celular sin abrir puertos ni tocar las cámaras del módem.
+
+1. **Grabar la microSD con Raspberry Pi Imager (`raspberrypi.com/software`):**
+   - **Dispositivo:** `Raspberry Pi Zero 2 W`
+   - **SO:** `Raspberry Pi OS (other)` → **`Raspberry Pi OS Lite (64-bit)`**
+   - **Editar ajustes (*Edit Settings*):**
+     - **Hostname:** `portero-bridge`
+     - **Usuario/clave:** ej. `admin` + clave segura.
+     - **Wi-Fi:** red de Claro (**solo 2.4 GHz**, la Zero 2 W no soporta 5 GHz; país `AR`). *(Si se usa adaptador microUSB-Ethernet en LAN 1, mejor aún).*
+     - **Servicios:** activar **SSH** con contraseña.
+2. **Primer encendido y conexión SSH:**
+   - Alimentar con fuente estable **5V / 2A** cerca del módem de Claro. Esperar ~1–2 minutos.
+   - Desde PowerShell: `ssh admin@portero-bridge.local` (o `ssh admin@<IP_LOCAL>`).
+3. **Instalación automática en 1 comando (dentro de la Raspberry):**
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/navaliente/portero-ip-vps/main/scripts/setup_rpi_tailscale.sh | sudo bash
+   ```
+   *(Este script activa IP Forwarding, desactiva el ahorro de energía Wi-Fi `power_save off` de forma persistente, instala `arp-scan` y Tailscale, y ejecuta `tailscale up --advertise-routes=192.168.1.0/24 --ssh`.)*
+   - Si se prefiere anunciar otra subred (o solo IPs `/32`), pasar la variable: `SUBNET_ROUTES="192.168.1.186/32" curl -fsSL ... | sudo -E bash`.
+4. **Aprobar ruta y desactivar vencimiento en Tailscale (`https://login.tailscale.com/admin/machines`):**
+   - En `portero-bridge` → menú `...`:
+     1. **Edit route settings** → tildar `192.168.1.0/24` → **Save**.
+     2. **Disable key expiry** → **CRÍTICO** para que no expire a los 180 días.
+5. **Localizar el Portero 1 (MAC `a4:d5:c2:64:37:11`) si está por DHCP:**
+   ```bash
+   sudo arp-scan --localnet | grep -i "a4:d5:c2:64:37:11"
+   ```
+   Luego abrir `http://<IP_DEL_PORTERO>` desde cualquier PC con Tailscale encendido.
+
+
 
 
 
