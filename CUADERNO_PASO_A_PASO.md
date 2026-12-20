@@ -438,6 +438,31 @@ Permite administrar los porteros (`DS-KD9203-ME6`) de la red de Claro (`192.168.
    ```
    Luego abrir `http://<IP_DEL_PORTERO>` desde cualquier PC con Tailscale encendido.
 
+#### ✅ Estado REAL al 19/12/2026 — `portero-bridge` CONFIGURADA Y LISTA PARA INSTALAR
+| Parámetro | Valor |
+| :--- | :--- |
+| **Equipo / SO** | Raspberry Pi Zero 2 W — Debian 13 Trixie `aarch64` (`6.18.65+rpt-rpi-v8`) |
+| **Hostname / Usuario SSH** | `portero-bridge` / `admin` *(clave `<CLAVE_PRIVADA_EN_RESGUARDO>`)* |
+| **MAC Wi-Fi (`wlan0`)** | `d8-3a-dd-70-50-85` |
+| **Tailscale (`1.106.6`)** | IP **`100.122.17.23`** (`portero-bridge.taile274ea.ts.net`) |
+| **Ruta de subred aprobada** | **`192.168.1.0/24`** (`PrimaryRoutes` verificada) |
+| **Key expiry / Tailscale SSH** | **Desactivado** (no vence) / **Activado** |
+| **Wi-Fi edificio precargado** | **`Claro-Fibra-Porteria`** (2.4 GHz, `autoconnect=yes`, prioridad `10`, `powersave=2` / clave `<CLAVE_PRIVADA_EN_RESGUARDO>`) |
+| **Wi-Fi prueba (casa)** | `NAVE WiFi - 2313 2.4G` (`autoconnect=yes`, prioridad `0`) |
+| **Servicios habilitados al arranque** | `tailscaled`, `wifi-powersave-off.service`, `IP forwarding`, `iw`, `arp-scan` |
+| **Apagado limpio** | Apagada con `sync && sudo poweroff` antes de guardar |
+
+- **Instalación física en el edificio (solo alimentación):**
+  - Lleva **únicamente la fuente 5V / 3.0A** enchufada en el puerto **`PWR IN`** (borde derecho). No requiere HDMI, cable de red, USB de datos ni teclado.
+  - Ubicarla cerca del módem de Claro (buena señal 2.4 GHz), en lugar seco y ventilado (ideal en cajita plástica, **no** dentro de caja metálica).
+  - Si se corta la luz y vuelve, arranca sola y se reconecta a `Claro-Fibra-Porteria` y Tailscale en ~1 minuto.
+- **Uso de aplicaciones Hikvision desde la PC por Tailscale:**
+  - ✅ **iVMS-4200 (en PC Windows):** **SÍ funciona** agregando cada portero **manualmente por IP** (`192.168.1.x`).
+  - ✅ **Web del portero (`http://192.168.1.x`) e ISAPI:** **SÍ funcionan** directo desde Chrome/scripts.
+  - ❌ **SADP Tool (descubrimiento automático) / instalar apps en la Pi:** no funciona (el *broadcast* de capa 2 no atraviesa Tailscale, y la Pi es ARM con 415 MB RAM).
+  - 💡 **Reemplazo de SADP:** correr `sudo arp-scan --localnet | grep -i a4:d5:c2` dentro de `portero-bridge` para obtener la IP DHCP exacta de cada portero.
+  - **Importante en Windows:** tener activada la opción **"Use Tailscale subnets"** en la app de Tailscale de la PC para acceder a `192.168.1.x`.
+
 
 
 
